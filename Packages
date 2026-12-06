@@ -1,0 +1,33 @@
+Package: re.dlzqv.server
+Version: 17.31.0-1
+Architecture: iphoneos-arm64
+Maintainer: lab
+Depends: firmware (>= 14.0), ldid, sed, grep, awk
+Filename: debs/re.dlzqv.server_17.31.0-1_iphoneos-arm64.deb
+Size: 26668724
+MD5sum: 6e0c3f8e34f0e536992bf9f0ebad3069
+SHA1: f067e1bd5cd14a99b288cb6c2f19da03c85d2eec
+SHA256: 3bebedd79dc2a9dc5b6e9a3e7bf7842c5d8a588a1a813b7911500ca300008daf
+Section: Tools
+Description: dlzqv server - frida-server 17.31.0 with the iOS 18.5 spawn fix pre-applied (ldid entitlement com.apple.private.set-exception-port), roothide-aware (jbroot + trustcache + CS_DEBUGGED marks), configurable port / custom binary path / optional fridare magic-name rename. Configure after install: /var/mobile/Library/Preferences/dlzqv.plist (keys: port, binaryPath, magicName - magicName must be exactly 5 letters).
+Tag: role::hacker
+Author: lab
+
+Package: re.frida.server
+Version: 17.31.0
+Architecture: iphoneos-arm64
+Maintainer: Ole André Vadla Ravnås <oleavr@nowsecure.com>
+Installed-Size: 78548
+Conflicts: re.frida.server64
+Filename: debs/re.frida.server_17.31.0_iphoneos-arm64.deb
+Size: 23567016
+MD5sum: 51cffac86fa1f8cc22592b927098747f
+SHA1: 39c57188074f6ff55b2dfb0bde24bbc61907971f
+SHA256: e49d9de49674ab12412957dfe99b17bdb02de1d9b0082e0856d6f6bc9b361d10
+Section: Development
+Priority: optional
+Homepage: https://frida.re/
+Description: Observe and reprogram running programs.
+Author: Frida Developers <oleavr@nowsecure.com>
+Name: Frida
+
