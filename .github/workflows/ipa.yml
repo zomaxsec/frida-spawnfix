@@ -25,8 +25,10 @@ jobs:
           tar -xf data.tar
           SERVER=$(find . -name frida-server -type f | head -1)
           AGENT=$(find . -name frida-agent.dylib -type f | head -1)
-          echo "server=$SERVER" >> $GITHUB_ENV
-          echo "agent=$AGENT" >> $GITHUB_ENV
+          cp "$SERVER" "$GITHUB_WORKSPACE/frida-server.bin"
+          [ -n "$AGENT" ] && cp "$AGENT" "$GITHUB_WORKSPACE/frida-agent.bin"
+          echo "server=$GITHUB_WORKSPACE/frida-server.bin" >> $GITHUB_ENV
+          echo "agent=$GITHUB_WORKSPACE/frida-agent.bin" >> $GITHUB_ENV
 
       - name: Compile (unsigned, device arm64)
         run: |
@@ -45,7 +47,7 @@ jobs:
           cp ipa/Info.plist Payload/dlzqv.app/Info.plist
           mkdir -p Payload/dlzqv.app
           cp "${{ env.server }}" Payload/dlzqv.app/frida-server.bin
-          [ -n "${{ env.agent }}" ] && cp "${{ env.agent }}" Payload/dlzqv.app/frida-agent.dylib.bin || true
+          [ -f "${{ env.agent }}" ] && cp "${{ env.agent }}" Payload/dlzqv.app/frida-agent.dylib.bin || true
           # fake-sign so AppSync/Filza accept it on the jailbroken device
           brew install ldid
           ldid -S Payload/dlzqv.app/dlzqv
