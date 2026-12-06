@@ -29,8 +29,8 @@ jobs:
       - name: Resolve version
         id: ver
         run: |
-          echo "frida=${{ inputs.frida_version }}" >> $GITHUB_OUTPUT
-          echo "pkg=${{ inputs.package_version }}" >> $GITHUB_OUTPUT
+          echo "frida=${{ inputs.frida_version || '' }}".replace("  ", " ") >> $GITHUB_OUTPUT
+          echo "pkg=${{ inputs.package_version || '17.31.0-1' }}" >> $GITHUB_OUTPUT
 
       - name: Install packaging tools
         run: sudo apt-get update && sudo apt-get install -y dpkg-dev gzip
