@@ -71,10 +71,10 @@ jobs:
             pkgroot/var/mobile/tmp
           # extract the official frida-server binary (universal arm64)
           dpkg-deb -x "$frida_deb" extract/
-          cp extract/usr/sbin/frida-server pkgroot/usr/sbin/frida-server
+          cp extract/var/jb/usr/sbin/frida-server pkgroot/usr/sbin/frida-server
           # agent dylib (present in some builds) — also carries frida strings
-          if [ -f extract/usr/sbin/frida-agent.dylib ]; then
-            cp extract/usr/sbin/frida-agent.dylib pkgroot/usr/sbin/frida-agent.dylib
+          if [ -f extract/var/jb/usr/lib/frida-1.0/frida-agent.dylib ]; then
+            cp extract/var/jb/usr/lib/frida-1.0/frida-agent.dylib pkgroot/usr/sbin/frida-agent.dylib
           fi
           # tweak overlay
           cp -r Library/. pkgroot/var/mobile/Library/ 2>/dev/null || true
