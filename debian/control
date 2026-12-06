@@ -1,8 +1,7 @@
 Package: re.dlzqv.server
-Name: dlzqv server
 Version: 17.31.0-1
 Architecture: iphoneos-arm64
-Description: frida-server 17.31.0 with the iOS 18.5 spawn fix pre-applied (ldid entitlement com.apple.private.set-exception-port), roothide-aware (jbroot + trustcache + CS_DEBUGGED marks), configurable port / custom binary path / optional fridare magic-name rename. Configure after install: /var/mobile/Library/Preferences/dlzqv.plist (keys: port, binaryPath, magicName - magicName must be exactly 5 letters).
+Description: dlzqv server - frida-server 17.31.0 with the iOS 18.5 spawn fix pre-applied (ldid entitlement com.apple.private.set-exception-port), roothide-aware (jbroot + trustcache + CS_DEBUGGED marks), configurable port / custom binary path / optional fridare magic-name rename. Configure after install: /var/mobile/Library/Preferences/dlzqv.plist (keys: port, binaryPath, magicName - magicName must be exactly 5 letters).
 Depends: firmware (>= 14.0), ldid, sed, grep, awk
 Maintainer: lab
 Author: lab
