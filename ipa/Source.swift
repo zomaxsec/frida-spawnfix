@@ -89,7 +89,7 @@ enum DebBuilder {
             let cs = String(format: "%06o", sum) + "\0 "
             let csb = Array(cs.utf8)
             for (i, c) in csb.enumerated() where i < 8 { b[148 + i] = c }
-            out.append(b)
+            out.append(contentsOf: b)
             let pad = (512 - e.data.count % 512) % 512
             if pad > 0 { out.append(contentsOf: [UInt8](repeating: 0, count: pad)) }
         }
