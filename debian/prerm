@@ -1,0 +1,5 @@
+#!/bin/sh
+# prerm — stop the daemons before removal (a plain dpkg -i never runs the deb's prerm scripts)
+launchctl bootout system/re.frida.server 2>/dev/null || true
+launchctl bootout system/re.frida.policyd 2>/dev/null || true
+exit 0

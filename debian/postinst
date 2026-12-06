@@ -1,0 +1,147 @@
+#!/bin/sh
+# postinst — entitlement re-sign (the EXC_GUARD spawn fix), optional fridare magic rename,
+# launchd plists with the configured port.  Runs as root on the device.
+set -e
+
+JB_ROOT=""
+for d in /private/var/containers/Bundle/Application/.jbroot-* /var/containers/Bundle/Application/.jbroot-*; do
+  [ -d "$d" ] && JB_ROOT="$d" && break
+done
+[ -n "$JB_ROOT" ] || JB_ROOT="/var/jb"          # roothide keeps a /var/jb compat link on some builds
+
+PREFS="/var/mobile/Library/Preferences/dlzqv.plist"
+PORT="8899"
+MAGIC=""                                          # empty = no rename (stock strings)
+CUSTOM_BIN=""                                     # empty = use the deb's own server binary
+
+# ---- read user preferences (plistutil if present, else strings fallback) ----
+read_pref() {
+  _key="$1"; _val=""
+  if [ -f "$PREFS" ]; then
+    if command -v plistutil >/dev/null 2>&1; then
+      _val=$(plistutil -i "$PREFS" 2>/dev/null | grep -A1 "<key>$_key</key>" | grep -oE '<string>[^<]*</string>|<integer>[^<]*</integer>' | head -1 | sed -E 's/<[^>]+>//g')
+    fi
+    if [ -z "$_val" ]; then
+      _val=$(strings "$PREFS" 2>/dev/null | grep -A1 "^$_key$" | tail -1)
+    fi
+  fi
+  echo "$_val"
+}
+
+_p=$(read_pref port);        [ -n "$_p" ] && PORT="$_p"
+_m=$(read_pref magicName);   [ -n "$_m" ] && MAGIC="$_m"
+_b=$(read_pref binaryPath);  [ -n "$_b" ] && CUSTOM_BIN="$_b"
+
+echo "postinst: port=$PORT magic='${MAGIC:-<none>}' customBinary='${CUSTOM_BIN:-<deb default>}'"
+
+BIN="/usr/sbin/frida-server"
+
+# ---- custom repacked binary (user-provided, e.g. a fridare repack under another name) ----
+if [ -n "$CUSTOM_BIN" ] && [ -f "$CUSTOM_BIN" ]; then
+  cp "$CUSTOM_BIN" "$BIN"
+  echo "postinst: installed user binary from $CUSTOM_BIN"
+fi
+[ -f "$BIN" ] || { echo "postinst: ERROR - no server binary at $BIN"; exit 1; }
+
+# ---- fridare-style magic rename: replace the 5-byte tag 'frida' -> $MAGIC (same length!) ----
+if [ -n "$MAGIC" ] && [ ${#MAGIC} -eq 5 ] && [ "$MAGIC" != "frida" ]; then
+  cp "$BIN" "$BIN.frida"
+  LC_ALL=C sed -z "s/frida/$MAGIC/g" "$BIN.frida" > "$BIN" 2>/dev/null || \
+    perl -0777 -pe "s/frida/$MAGIC/g" "$BIN.frida" > "$BIN"
+  rm -f "$BIN.frida"
+  # the companion agent dylib (spawnfix builds ship one) gets the same treatment
+  for AG in /usr/sbin/frida-agent.dylib /usr/lib/frida-agent.dylib; do
+    [ -f "$AG" ] && { LC_ALL=C sed -z "s/frida/$MAGIC/g" "$AG" > "$AG.m" 2>/dev/null && mv "$AG.m" "$AG"; }
+  done
+  echo "postinst: fridare rename applied (frida -> $MAGIC)"
+elif [ -n "$MAGIC" ]; then
+  echo "postinst: magicName must be exactly 5 letters - skipping rename"
+fi
+
+# ---- THE SPAWN FIX: add com.apple.private.set-exception-port and re-sign with ldid ----
+ENTS="/var/mobile/tmp/frida_ents.xml"
+ENTS_NEW="/var/mobile/tmp/frida_ents_new.xml"
+mkdir -p /var/mobile/tmp
+if command -v ldid >/dev/null 2>&1; then
+  ldid -e "$BIN" > "$ENTS" 2>/dev/null || echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict></dict></plist>" > "$ENTS"
+  if grep -q "com.apple.private.set-exception-port" "$ENTS"; then
+    cp "$ENTS" "$ENTS_NEW"
+  else
+    # insert before the FINAL </dict> (root dict; the plist has nested dicts - do not touch those)
+    awk 'BEGIN{done=0} { lines[NR]=$0 } END{
+      last=0; for (i=NR;i>=1;i--) if (lines[i] ~ /<\/dict>/) { last=i; break }
+      for (i=1;i<=NR;i++) { if (i==last && !done) { print "<key>com.apple.private.set-exception-port</key>"; print "<true/>"; done=1 } print lines[i] }
+    }' "$ENTS" > "$ENTS_NEW"
+  fi
+  cp "$BIN" /var/mobile/tmp/frida-server.bak
+  ldid -S"$ENTS_NEW" "$BIN"
+  echo "postinst: entitlement re-sign applied (com.apple.private.set-exception-port)"
+else
+  echo "postinst: WARNING - ldid not found; the spawn fix (entitlement re-sign) was NOT applied"
+fi
+
+# ---- roothide: trustcache + CS_DEBUGGED marks ----
+if [ -n "$JB_ROOT" ] && [ -x "$JB_ROOT/usr/bin/jbctl" ]; then
+  "$JB_ROOT/usr/bin/jbctl" trustcache add "$BIN" 2>/dev/null || true
+  [ -f "$JB_ROOT/usr/sbin/frida-policyd" ] && "$JB_ROOT/usr/bin/jbctl" trustcache add "$JB_ROOT/usr/sbin/frida-policyd" 2>/dev/null || true
+  chown -R mobile:mobile /var/mobile/tmp 2>/dev/null || true
+fi
+
+# ---- launchd plists (server + policyd companion), with the configured port ----
+cat > /Library/LaunchDaemons/re.frida.server.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>re.frida.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$BIN</string>
+        <string>-l</string>
+        <string>0.0.0.0:$PORT</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+</dict>
+</plist>
+PLIST
+
+ln -sf "$BIN" /usr/sbin/frida-policyd 2>/dev/null || true
+cat > /Library/LaunchDaemons/re.frida.policyd.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>re.frida.policyd</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/sbin/frida-policyd</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+</dict>
+</plist>
+PLIST
+
+# ---- roothide plist mangling guard: rewrite Program paths into the jbroot ----
+if [ -n "$JB_ROOT" ] && [ "$JB_ROOT" != "/var/jb" ]; then
+  for PL in /Library/LaunchDaemons/re.frida.server.plist /Library/LaunchDaemons/re.frida.policyd.plist; do
+    sed -i "s|<string>/usr/sbin/|<string>$JB_ROOT/usr/sbin/|g" "$PL" 2>/dev/null || true
+    sed -i "s|<string>/var/jb/usr/sbin/|<string>$JB_ROOT/usr/sbin/|g" "$PL" 2>/dev/null || true
+  done
+fi
+
+# ---- trust-cache the renamed/re-signed binaries (roothide) and restart ----
+if [ -n "$JB_ROOT" ] && [ -x "$JB_ROOT/usr/bin/jbctl" ]; then
+  "$JB_ROOT/usr/bin/jbctl" trustcache add "$BIN" 2>/dev/null || true
+  "$JB_ROOT/usr/bin/jbctl" trustcache add "$JB_ROOT/usr/sbin/frida-policyd" 2>/dev/null || true
+  "$JB_ROOT/usr/bin/jbctl" proc_set_debugged "$$" 2>/dev/null || true
+fi
+
+launchctl bootout system/re.frida.server 2>/dev/null || true
+launchctl bootout system/re.frida.policyd 2>/dev/null || true
+launchctl load /Library/LaunchDaemons/re.frida.policyd.plist 2>/dev/null || true
+launchctl load /Library/LaunchDaemons/re.frida.server.plist 2>/dev/null || true
+
+echo "postinst: frida-server running on 0.0.0.0:$PORT (spawn fix: entitlement re-signed)"
+exit 0

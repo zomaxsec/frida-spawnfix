@@ -1,0 +1,142 @@
+name: build
+
+# Builds the Sileo .deb that installs frida-server with the iOS 18.5 spawn fix
+# (EXC_GUARD entitlement com.apple.private.set-exception-port re-signed via ldid),
+# configurable port / custom repacked binary / optional fridare magic rename.
+# Publishes a Sileo-compatible APT repo to the `gh-pages` branch so the package
+# can be installed by adding https://<user>.github.io/<repo>/ as a source.
+
+on:
+  workflow_dispatch:
+    inputs:
+      frida_version:
+        description: 'frida version to package (official deb from build.frida.re)'
+        required: false
+        default: '17.31.0'
+      package_version:
+        description: 'deb revision of this tweak'
+        required: false
+        default: '17.31.0-2'
+      magic_name:
+        description: 'optional fridare magic name (exactly 5 letters, e.g. dlzqv). Empty = stock strings. The rename is applied on-device by postinst from the prefs plist; this input bakes a default.'
+        required: false
+        default: ''
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (tweak packaging tree)
+        uses: actions/checkout@v4
+
+      - name: Locate packaging tree (repo root or frida-sileo-tweak/ subdir)
+        run: |
+          if [ -f debian/control ]; then echo "tree=." >> $GITHUB_ENV
+          elif [ -f frida-sileo-tweak/debian/control ]; then echo "tree=frida-sileo-tweak" >> $GITHUB_ENV
+          else echo "::error::packaging tree not found (need debian/control)"; exit 1; fi
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            echo "frida=${{ inputs.frida_version || '17.31.0' }}" >> $GITHUB_OUTPUT
+            echo "pkg=$(echo ${{ github.event.release.tag_name }} | sed 's/^v//')" >> $GITHUB_OUTPUT
+          else
+            echo "frida=${{ inputs.frida_version }}" >> $GITHUB_OUTPUT
+            echo "pkg=${{ inputs.package_version }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev gzip ldid
+
+      - name: Fetch official frida-server deb
+        run: |
+          V=${{ steps.ver.outputs.frida }}
+          curl -fLO "https://build.frida.re/pool/main/r/re.frida.server/re.frida.server_${V}_iphoneos-arm64.deb"
+          echo "frida_deb=re.frida.server_${V}_iphoneos-arm64.deb" >> $GITHUB_ENV
+
+      - name: Assemble package root
+        working-directory: ${{ env.tree }}
+        run: |
+          V=${{ steps.ver.outputs.frida }}
+          PKG=${{ steps.ver.outputs.pkg }}
+          rm -rf pkgroot && mkdir -p pkgroot/DEBIAN \
+            pkgroot/usr/sbin \
+            pkgroot/var/mobile/Library/Preferences \
+            pkgroot/var/mobile/tmp
+          # extract the official frida-server binary (universal arm64)
+          dpkg-deb -x "$frida_deb" extract/
+          cp extract/usr/sbin/frida-server pkgroot/usr/sbin/frida-server
+          # agent dylib (present in some builds) — also carries frida strings
+          if [ -f extract/usr/sbin/frida-agent.dylib ]; then
+            cp extract/usr/sbin/frida-agent.dylib pkgroot/usr/sbin/frida-agent.dylib
+          fi
+          # tweak overlay
+          cp -r Library/. pkgroot/var/mobile/Library/ 2>/dev/null || true
+          cp debian/control pkgroot/DEBIAN/control
+          sed -i "s/^Version:.*/Version: $PKG/" pkgroot/DEBIAN/control
+          # bake the magic name default if provided (on-device pref still overrides)
+          if [ -n "${{ inputs.magic_name }}" ]; then
+            sed -i "s|<string></string>|<string>${{ inputs.magic_name }}</string>|g" \
+              pkgroot/var/mobile/Library/Preferences/dlzqv.plist
+          fi
+          # scripts
+          install -m 755 debian/postinst pkgroot/DEBIAN/postinst
+          install -m 755 debian/prerm   pkgroot/DEBIAN/prerm
+          # perms: binaries executable, prefs readable
+          chmod 755 pkgroot/usr/sbin/frida-server
+          [ -f pkgroot/usr/sbin/frida-agent.dylib ] && chmod 755 pkgroot/usr/sbin/frida-agent.dylib
+          chmod 644 pkgroot/var/mobile/Library/Preferences/dlzqv.plist
+
+      - name: Sanity-check the entitlement fix lands (postinst dry assertions)
+        run: |
+          grep -q "com.apple.private.set-exception-port" debian/postinst
+          grep -q "ldid -S" debian/postinst
+          grep -q "launchctl load /Library/LaunchDaemons/re.frida.server.plist" debian/postinst
+
+      - name: Build .deb
+        run: |
+          PKG=${{ steps.ver.outputs.pkg }}
+          dpkg-deb --root-owner-group --build pkgroot "re.frida.server.spawnfix_${PKG}_iphoneos-arm64.deb"
+          dpkg-deb -I "re.frida.server.spawnfix_${PKG}_iphoneos-arm64.deb"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sileo-deb
+          path: '*.deb'
+
+  publish-sileo-repo:
+    needs: build-deb
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout gh-pages (the Sileo repo)
+        uses: actions/checkout@v4
+        with: { ref: gh-pages, continue-on-error: true }
+
+      - name: Init repo dir if empty
+        run: |
+          git config user.name "sileo-bot" && git config user.email "bot@users.noreply.github.com"
+          mkdir -p debs
+          [ -f Release ] || { echo "Origin: Frida SpawnFix Lab" > Release; echo "Label: Frida SpawnFix Lab" >> Release; echo "Suite: stable" >> Release; echo "Codename: stable" >> Release; echo "Architectures: iphoneos-arm64" >> Release; echo "Components: main" >> Release; }
+
+      - name: Download built deb
+        uses: actions/download-artifact@v4
+        with: { name: sileo-deb, path: debs }
+
+      - name: Scan packages
+        run: |
+          dpkg-scanpackages --multiversion debs /dev/null > Packages
+          gzip -9c Packages > Packages.gz
+          cat Release
+
+      - name: Commit the Sileo repo
+        run: |
+          git add -A
+          git commit -m "repo update $(date -u +%FT%TZ)" || true
+          git push origin gh-pages
