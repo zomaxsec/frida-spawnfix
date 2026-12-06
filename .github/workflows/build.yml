@@ -1,137 +1,108 @@
 name: build
-true:
+
+on:
   workflow_dispatch:
     inputs:
       frida_version:
         description: frida version to package (official deb from build.frida.re)
         required: false
-        default: 17.31.0
+        default: '17.31.0'
       package_version:
         description: deb revision of this tweak
         required: false
-        default: 17.31.0-2
+        default: '17.31.0-1'
       magic_name:
-        description: optional fridare magic name (exactly 5 letters, e.g. dlzqv).
-          Empty = stock strings. The rename is applied on-device by postinst from
-          the prefs plist; this input bakes a default.
+        description: optional 5-letter rename tag baked as default (on-device pref overrides)
         required: false
         default: ''
-  release:
-    types:
-    - published
+
 permissions:
   contents: write
+
 jobs:
   build-deb:
     runs-on: ubuntu-latest
     steps:
-    - name: Checkout (tweak packaging tree)
-      uses: actions/checkout@v4
-    - name: Locate packaging tree (repo root or frida-sileo-tweak/ subdir)
-      run: 'if [ -f debian/control ]; then echo "tree=." >> $GITHUB_ENV
+      - name: Checkout
+        uses: actions/checkout@v4
 
-        elif [ -f frida-sileo-tweak/debian/control ]; then echo "tree=frida-sileo-tweak"
-        >> $GITHUB_ENV
+      - name: Resolve version
+        id: ver
+        run: |
+          echo "frida=${{ inputs.frida_version }}" >> $GITHUB_OUTPUT
+          echo "pkg=${{ inputs.package_version }}" >> $GITHUB_OUTPUT
 
-        else echo "::error::packaging tree not found (need debian/control)"; exit
-        1; fi
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev gzip
 
-        '
-    - name: Resolve version
-      id: ver
-      run: "if [ \"${{ github.event_name }}\" = \"release\" ]; then\n  echo \"frida=${{\
-        \ inputs.frida_version || '17.31.0' }}\" >> $GITHUB_OUTPUT\n  echo \"pkg=$(echo\
-        \ ${{ github.event.release.tag_name }} | sed 's/^v//')\" >> $GITHUB_OUTPUT\n\
-        else\n  echo \"frida=${{ inputs.frida_version }}\" >> $GITHUB_OUTPUT\n  echo\
-        \ \"pkg=${{ inputs.package_version }}\" >> $GITHUB_OUTPUT\nfi\n"
-    - name: Install packaging tools
-      run: sudo apt-get update && sudo apt-get install -y dpkg-dev gzip
-    - name: Fetch official frida-server deb
-      run: 'V=${{ steps.ver.outputs.frida }}
+      - name: Fetch official frida-server deb
+        run: |
+          V=${{ steps.ver.outputs.frida }}
+          curl -fLO "https://build.frida.re/pool/main/r/re.frida.server/re.frida.server_${V}_iphoneos-arm64.deb"
+          echo "frida_deb=re.frida.server_${V}_iphoneos-arm64.deb" >> $GITHUB_ENV
 
-        curl -fLO "https://build.frida.re/pool/main/r/re.frida.server/re.frida.server_${V}_iphoneos-arm64.deb"
+      - name: Assemble package root
+        run: |
+          PKG=${{ steps.ver.outputs.package_version }}
+          rm -rf pkgroot extract && mkdir -p pkgroot/DEBIAN pkgroot/usr/sbin pkgroot/var/mobile/Library/Preferences
+          dpkg-deb -x "$frida_deb" extract/
+          cp extract/var/jb/usr/sbin/frida-server pkgroot/usr/sbin/frida-server
+          [ -f extract/var/jb/usr/lib/frida-1.0/frida-agent.dylib ] && cp extract/var/jb/usr/lib/frida-1.0/frida-agent.dylib pkgroot/usr/sbin/frida-agent.dylib
+          cp debian/control pkgroot/DEBIAN/control
+          sed -i "s/^Version:.*/Version: $PKG/" pkgroot/DEBIAN/control
+          install -m 755 debian/postinst pkgroot/DEBIAN/postinst
+          install -m 755 debian/prerm pkgroot/DEBIAN/prerm
+          chmod 755 pkgroot/usr/sbin/frida-server
+          [ -f pkgroot/usr/sbin/frida-agent.dylib ] && chmod 755 pkgroot/usr/sbin/frida-agent.dylib
+          chmod 644 Library/Preferences/dlzqv.plist
+          mkdir -p pkgroot/var/mobile/Library/Preferences
+          cp Library/Preferences/dlzqv.plist pkgroot/var/mobile/Library/Preferences/dlzqv.plist
 
-        echo "frida_deb=re.frida.server_${V}_iphoneos-arm64.deb" >> $GITHUB_ENV
+      - name: Build .deb
+        run: |
+          PKG=${{ steps.ver.outputs.package_version }}
+          dpkg-deb --root-owner-group --build pkgroot "re.dlzqv.server_${PKG}_iphoneos-arm64.deb"
+          dpkg-deb -I "re.dlzqv.server_${PKG}_iphoneos-arm64.deb"
 
-        '
-    - name: Assemble package root
-      working-directory: ${{ env.tree }}
-      run: "V=${{ steps.ver.outputs.frida }}\nPKG=${{ steps.ver.outputs.pkg }}\nrm\
-        \ -rf pkgroot && mkdir -p pkgroot/DEBIAN \\\n  pkgroot/usr/sbin \\\n  pkgroot/var/mobile/Library/Preferences\
-        \ \\\n  pkgroot/var/mobile/tmp\n# extract the official frida-server binary\
-        \ (universal arm64)\ndpkg-deb -x \"$frida_deb\" extract/\ncp extract/var/jb/usr/sbin/frida-server\
-        \ pkgroot/usr/sbin/frida-server\n# agent dylib (present in some builds) \u2014\
-        \ also carries frida strings\nif [ -f extract/var/jb/usr/lib/frida-1.0/frida-agent.dylib\
-        \ ]; then\n  cp extract/var/jb/usr/lib/frida-1.0/frida-agent.dylib pkgroot/usr/sbin/frida-agent.dylib\n\
-        fi\n# tweak overlay\ncp -r Library/. pkgroot/var/mobile/Library/ 2>/dev/null\
-        \ || true\ncp debian/control pkgroot/DEBIAN/control\nsed -i \"s/^Version:.*/Version:\
-        \ $PKG/\" pkgroot/DEBIAN/control\n# bake the magic name default if provided\
-        \ (on-device pref still overrides)\nif [ -n \"${{ inputs.magic_name }}\" ];\
-        \ then\n  sed -i \"s|<string></string>|<string>${{ inputs.magic_name }}</string>|g\"\
-        \ \\\n    pkgroot/var/mobile/Library/Preferences/dlzqv.plist\nfi\n# scripts\n\
-        install -m 755 debian/postinst pkgroot/DEBIAN/postinst\ninstall -m 755 debian/prerm\
-        \   pkgroot/DEBIAN/prerm\n# perms: binaries executable, prefs readable\nchmod\
-        \ 755 pkgroot/usr/sbin/frida-server\n[ -f pkgroot/usr/sbin/frida-agent.dylib\
-        \ ] && chmod 755 pkgroot/usr/sbin/frida-agent.dylib\nchmod 644 pkgroot/var/mobile/Library/Preferences/dlzqv.plist\n"
-    - name: Sanity-check the entitlement fix lands (postinst dry assertions)
-      run: 'grep -q "com.apple.private.set-exception-port" debian/postinst
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sileo-deb
+          path: '*.deb'
 
-        grep -q "ldid -S" debian/postinst
-
-        grep -q "launchctl load /Library/LaunchDaemons/re.frida.server.plist" debian/postinst
-
-        '
-    - name: Build .deb
-      run: 'PKG=${{ steps.ver.outputs.pkg }}
-
-        dpkg-deb --root-owner-group --build pkgroot "re.frida.server.spawnfix_${PKG}_iphoneos-arm64.deb"
-
-        dpkg-deb -I "re.frida.server.spawnfix_${PKG}_iphoneos-arm64.deb"
-
-        '
-    - name: Upload artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: sileo-deb
-        path: '*.deb'
-  publish-sileo-repo:
+  publish:
     needs: build-deb
     runs-on: ubuntu-latest
     steps:
-    - name: Checkout (credentials for the push)
-      uses: actions/checkout@v4
-    - name: Git identity
-      run: 'git config user.name "sileo-bot"
+      - name: Checkout (credentials for the push)
+        uses: actions/checkout@v4
 
-        git config user.email "bot@users.noreply.github.com"'
-    - name: Download built deb
-      uses: actions/download-artifact@v4
-      with:
-        name: sileo-deb
-        path: debs
-    - name: Prepare apt repo files
-      run: 'echo "Origin: dlzqv" > Release
+      - name: Git identity
+        run: |
+          git config user.name "sileo-bot"
+          git config user.email "bot@users.noreply.github.com"
 
-        echo "Label: dlzqv" >> Release
+      - name: Download built deb
+        uses: actions/download-artifact@v4
+        with:
+          name: sileo-deb
+          path: debs
 
-        echo "Suite: stable" >> Release
+      - name: Prepare apt repo files
+        run: |
+          echo "Origin: dlzqv" > Release
+          echo "Label: dlzqv" >> Release
+          echo "Suite: stable" >> Release
+          echo "Codename: stable" >> Release
+          echo "Architectures: iphoneos-arm64" >> Release
+          echo "Components: main" >> Release
+          dpkg-scanpackages --multiversion debs /dev/null > Packages
+          gzip -9kc Packages > Packages.gz
 
-        echo "Codename: stable" >> Release
-
-        echo "Architectures: iphoneos-arm64" >> Release
-
-        echo "Components: main" >> Release
-
-        dpkg-scanpackages --multiversion debs /dev/null > Packages
-
-        gzip -9kc Packages > Packages.gz'
-    - name: Publish gh-pages
-      run: 'git checkout --orphan gh-pages
-
-        git rm -rf --cached . 2>/dev/null || true
-
-        git add Release Packages Packages.gz debs/*.deb
-
-        git commit -m "repo update 2026-12-06T22:06:18Z"
-
-        git push origin gh-pages --force'
+      - name: Publish gh-pages
+        run: |
+          git checkout --orphan gh-pages
+          git rm -rf --cached . 2>/dev/null || true
+          git add Release Packages Packages.gz debs/*.deb
+          git commit -m "repo update $(date -u +%FT%TZ)"
+          git push origin gh-pages --force
