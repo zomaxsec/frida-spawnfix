@@ -89,13 +89,11 @@ enum DebBuilder {
             let cs = String(format: "%06o", sum) + "\0 "
             let csb = Array(cs.utf8)
             for (i, c) in csb.enumerated() where i < 8 { b[148 + i] = c }
-            block(&b)
-            out.append(e.data)
+            out.append(b)
             let pad = (512 - e.data.count % 512) % 512
             if pad > 0 { out.append(contentsOf: [UInt8](repeating: 0, count: pad)) }
         }
-        block(&out)  // two zero blocks close the tar
-        block(&out)
+        out.append(contentsOf: [UInt8](repeating: 0, count: 1024))  // two zero blocks close the tar
         return out
     }
 
@@ -291,9 +289,10 @@ struct ContentView: View {
             let deb = DebBuilder.buildDeb(port: Int(port) ?? 8899, magic: magic,
                                           serverBinary: srv, agentBinary: agentData)
             DispatchQueue.main.async {
-                if let d = deb, let url = FileManager.default
-                    .urls(for: .documentDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("dlzqv-server.deb") {
+                if let d = deb {
+                    let url = FileManager.default
+                        .urls(for: .documentDirectory, in: .userDomainMask)[0]
+                        .appendingPathComponent("dlzqv-server.deb")
                     try? d.write(to: url)
                     debURL = url
                     status = "deb ready (\(d.count) bytes)"
