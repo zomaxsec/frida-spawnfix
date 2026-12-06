@@ -27,35 +27,40 @@ enum DebBuilder {
         guard deflateInit2_(&stream, 9, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY,
                             ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
         else { return nil }
+        defer { deflateEnd(&stream) }
         var out = Data()
         let chunk = 1 << 16
         let src = [UInt8](data)
         var consumed = 0
-        while consumed < src.count || stream.avail_in > 0 {
+        var done = false
+        while !done {
             let n = min(chunk, src.count - consumed)
-            if n > 0 {
-                stream.next_in = UnsafeMutablePointer<Bytef>(mutating: src[consumed..<consumed+n])
-                stream.avail_in = uInt(n)
+            var input: [UInt8] = n > 0 ? Array(src[consumed..<consumed+n]) : []
+            var outChunk = [UInt8](repeating: 0, count: chunk)
+            let produced = input.withUnsafeBufferPointer { ib -> Int in
+                stream.next_in = UnsafeMutablePointer<Bytef>(mutating: ib.baseAddress)
+                stream.avail_in = uInt(ib.count)
+                return outChunk.withUnsafeMutableBufferPointer { ob -> Int in
+                    stream.next_out = ob.baseAddress
+                    stream.avail_out = uInt(ob.count)
+                    let rc = deflate(&stream, n > 0 ? Z_NO_FLUSH : Z_FINISH)
+                    if rc == Z_STREAM_END { done = true }
+                    if rc != Z_OK && rc != Z_BUF_ERROR && rc != Z_STREAM_END { return -1 }
+                    return ob.count - Int(stream.avail_out)
+                }
             }
-            let dst = UnsafeMutablePointer<Bytef>.allocate(capacity: chunk)
-            stream.next_out = dst
-            stream.avail_out = uInt(chunk)
-            let rc = deflate(&stream, n > 0 ? Z_NO_FLUSH : Z_FINISH)
-            let produced = chunk - Int(stream.avail_out)
-            if produced > 0 { out.append(dst[0..<produced]) }
-            dst.deallocate()
-            if rc == Z_STREAM_END { break }
-            if rc != Z_OK && rc != Z_BUF_ERROR { deflateEnd(&stream); return nil }
-            if n > 0 { consumed += n } else if produced == 0 { break }
+            if produced < 0 { return nil }
+            if produced > 0 { out.append(contentsOf: outChunk[0..<produced]) }
+            if n > 0 { consumed += n }
+            if done || (n == 0 && produced == 0) { break }
         }
-        deflateEnd(&stream)
         return out
     }
 
     // ustar writer
     static func tar(entries: [(path: String, data: Data, mode: String, type: UInt8)]) -> Data {
         var out = Data()
-        func block(_ b: inout [UInt8]) { out.append(b, count: 512) }
+        func block(_ b: inout [UInt8]) { out.append(contentsOf: b) }
         func zero() -> [UInt8] { [UInt8](repeating: 0, count: 512) }
         func octal(_ v: Int, at: Int, len: Int, b: inout [UInt8]) {
             let s = String(format: "%0\(len)lo", v)
@@ -85,9 +90,9 @@ enum DebBuilder {
             let csb = Array(cs.utf8)
             for (i, c) in csb.enumerated() where i < 8 { b[148 + i] = c }
             block(&b)
-            out.append(e.data, count: e.data.count)
+            out.append(e.data)
             let pad = (512 - e.data.count % 512) % 512
-            if pad > 0 { out.append([UInt8](repeating: 0, count: pad), count: pad) }
+            if pad > 0 { out.append(contentsOf: [UInt8](repeating: 0, count: pad)) }
         }
         block(&out)  // two zero blocks close the tar
         block(&out)
@@ -114,8 +119,8 @@ enum DebBuilder {
             let sz = Array(String(m.data.count).utf8)
             for i in 0..<min(sz.count, 10) { h[48 + i] = sz[i] }
             h[58] = 0x60; h[59] = 0x60                  // "`\n" magic
-            out.append(h, count: 60)
-            out.append(m.data, count: m.data.count)
+            out.append(contentsOf: h)
+            out.append(m.data)
             if m.data.count % 2 == 1 { out.append(0x0a) }
         }
         return out
