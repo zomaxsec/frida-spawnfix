@@ -43,7 +43,7 @@ jobs:
 
       - name: Assemble package root
         run: |
-          PKG=${{ steps.ver.outputs.package_version }}
+          PKG=${{ steps.ver.outputs.pkg }}
           rm -rf pkgroot extract && mkdir -p pkgroot/DEBIAN pkgroot/usr/sbin pkgroot/var/mobile/Library/Preferences
           dpkg-deb -x "$frida_deb" extract/
           cp extract/var/jb/usr/sbin/frida-server pkgroot/usr/sbin/frida-server
@@ -60,7 +60,7 @@ jobs:
 
       - name: Build .deb
         run: |
-          PKG=${{ steps.ver.outputs.package_version }}
+          PKG=${{ steps.ver.outputs.pkg }}
           dpkg-deb --root-owner-group --build pkgroot "re.dlzqv.server_${PKG}_iphoneos-arm64.deb"
           dpkg-deb -I "re.dlzqv.server_${PKG}_iphoneos-arm64.deb"
 
